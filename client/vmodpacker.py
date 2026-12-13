@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import webbrowser
 import sys
 from enum import IntEnum, auto
+from typing import TypedDict
 
 import common
 import client.textanims
@@ -55,6 +56,7 @@ def quitAndLog(exitcode:int, exc_info:logging._ExcInfoType, message:str):
     #     exc_info = RuntimeError(message)
     logger.critical(message, exc_info=exc_info)
     print(f"{Fore.RED}{message}{Fore.RESET}")
+    input()
     quit(exitcode)
 
 try:
@@ -64,16 +66,16 @@ except Exception as e:
         quitAndLog(QuitCodes.INSTANCESPATH_LOCATE, e,
                    "Не удалось найти папку с инстанциями (%APPDATA%/.lexplosion/instances)")
         
-def requestAcceptableVersion() -> dict:
+def requestAcceptableVersion() -> dict|None:
     try:
         response = requests.get(f"{APP_URL}{common.VERSION_ACCEPTABLE_ROUTE}{common.CLIENT_VERSION}")
         response.raise_for_status()
         return response.json()
     except Exception as e:
         quitAndLog(QuitCodes.ACCEPTABLE_VERSION_REQUEST, e,
-                   f"Не удалось получить данные о версиях (сервер:{APP_URL}{common.VERSION_ACCEPTABLE_ROUTE})", exc_info=e)
+                   f"Не удалось получить данные о версиях (сервер:{APP_URL}{common.VERSION_ACCEPTABLE_ROUTE})")
         
-def checkAcceptableVersion() -> dict:
+def checkAcceptableVersion() -> dict|None:
     logger.info("Получаю обновления")
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(requestAcceptableVersion)
@@ -98,7 +100,7 @@ def versionMatchesPredicate(version:str, versionpredicate:str) -> bool: # TODO
     
     return doesmatch
 
-def getModJarInfos(modfilepath:Path) -> list[dict]:
+def getModJarInfos(modfilepath:Path) -> list[dict]|None:
     modsinfos = []
     with zipfile.ZipFile(modfilepath, "r") as modjar:
         files = modjar.namelist()
@@ -152,7 +154,7 @@ def installModrinthModFile(modid:str, moddir:Path, loader:str, mcversion:str, mo
     sleep(3)
     if DEBUG_MODE:
         logger.info(f"ДЕБАГ Пытаюсь установить мод {modid} в {moddir} для {loader} {mcversion} с версией {modversionpredicate} из Modrinth")
-        sleep(5)
+        sleep(3)
         return
     logger.info(f"Пытаюсь установить мод {modid} в {moddir} для {loader} {mcversion} с версией {modversionpredicate} из Modrinth")
     targeturl = f"https://api.modrinth.com/v2/project/{modid}/version"
@@ -180,7 +182,7 @@ def installModrinthModFile(modid:str, moddir:Path, loader:str, mcversion:str, mo
             logger.info(f"Установлен мод {modid} с версией {version} для теста {modversionpredicate} из Modrinth")
             break
         
-def requestModpackList() -> list[str]:
+def requestModpackList() -> list[str]|None:
     try:
         modpacks = []
         modpacksresponse = requests.get(f"{APP_URL}{common.MODPACK_LIST_ROUTE}")
@@ -193,7 +195,7 @@ def requestModpackList() -> list[str]:
         quitAndLog(QuitCodes.MODPACK_LIST_REQUEST, e,
                    f"Не удалось получить список паков ({APP_URL}{common.MODPACK_LIST_ROUTE})")
         
-def getModpackList() -> list[str]:
+def getModpackList() -> list[str]|None:
     logger.info("Получаю список паков")
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(requestModpackList)
@@ -207,7 +209,7 @@ def getModpackList() -> list[str]:
             quitAndLog(QuitCodes.MODPACK_LIST, e,
                        "Произошла ошибка при получении списка паков")
         
-def requestModpackData(targetmodpackname:str) -> dict:
+def requestModpackData(targetmodpackname:str) -> common.ModpackData|None:
     try:
         modpackresponse = requests.get(f"{APP_URL}{common.MODPACK_DATA_ROUTE}{targetmodpackname}")
         modpackresponse.raise_for_status()
@@ -216,7 +218,7 @@ def requestModpackData(targetmodpackname:str) -> dict:
         quitAndLog(QuitCodes.MODPACK_DATA_REQUEST, e,
                    f"Не удалось получить данные о модпаке {targetmodpackname}")
         
-def getModpackData(targetmodpackname:str) -> dict:
+def getModpackData(targetmodpackname:str) -> common.ModpackData|None:
     logger.info(f"Получаю данные о модпаке {targetmodpackname}")
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(requestModpackData, targetmodpackname)
@@ -254,19 +256,42 @@ def pickInstance(instancespath:Path) -> Path:
     logger.info(f"Выбрана инстанция {targetinstance}")
     return targetinstance
 
+class VModPackerInfoData(TypedDict):
+    kubejs: None|common.VersionedDownloadableData
+    resourcepacks: list[common.VersionedDownloadableData]
+    datapacks: list[common.VersionedDownloadableData]
+
 # returns packs that arent already installed
-def getNecessaryResourcepacks(progressoutput:dict, targetresourcepacks:list[dict], resourcepacksfolder:Path, candeleteunnecessary:bool) -> list[dict]:
-    necessaryresourcepacks:list[dict] = deepcopy(targetresourcepacks)
+def getNecessaryResourcepacks(progressoutput:dict,
+                              vmodpackerinfo:VModPackerInfoData,
+                              targetresourcepacks:list[common.VersionedDownloadableData],
+                              resourcepacksfolder:Path,
+                              candeleteunnecessary:bool) -> list[common.VersionedDownloadableData]:
+    necessaryresourcepacks:list[common.VersionedDownloadableData] = deepcopy(targetresourcepacks)
     for existingresourcepackpath in resourcepacksfolder.iterdir():
         if existingresourcepackpath.is_file():
             if existingresourcepackpath.name.split(".")[-1] == "zip":
                 packid = existingresourcepackpath.name
                 for necessaryresourcepack in necessaryresourcepacks:
-                    if necessaryresourcepack["id"] == packid:
-                        if necessaryresourcepack["build_time"] > 0: # TODO compare to something!!
-                            necessaryresourcepacks.remove(necessaryresourcepack)
-                            logger.info(f"Ресурспак {packid} подходит")
-                            break
+                    if necessaryresourcepack["id"] == packid and False: # TODO:implement
+                        # installedpack = None
+                        # for potentialpackdata in vmodpackerinfo["resourcepacks"]:
+                        #     if potentialpackdata["id"] == packid:
+                        #         installedpack = potentialpackdata
+                        #         break
+                        # if installedpack is not None and necessaryresourcepack["build_time"] >= installedpack["build_time"]:
+                        #     continue
+                        # for potentialpackdata in vmodpackerinfo["resourcepacks"]:
+                        #     if potentialpackdata["id"] == packid:
+                        #         vmodpackerinfo["resourcepacks"].remove(potentialpackdata)
+                        #         break
+                        # vmodpackerinfo["resourcepacks"].append({
+                        #     "id": packid,
+                        #     "build_time": necessaryresourcepack["build_time"]
+                        # })
+                        necessaryresourcepacks.remove(necessaryresourcepack)
+                        logger.info(f"Ресурспак {packid} подходит")
+                        break
                 else:
                     logger.warning(f"Ресурспак {packid} не подходит")
                     if candeleteunnecessary:
@@ -274,7 +299,11 @@ def getNecessaryResourcepacks(progressoutput:dict, targetresourcepacks:list[dict
                 progressoutput["current"] += 1
     return necessaryresourcepacks
                         
-def installResourcepacks(progressoutput:dict, resourcepackdatas:list[dict], resourcepacksfolder:Path, loader:str, mcversion:str) -> None:
+def installResourcepacks(progressoutput:dict,
+                         resourcepackdatas:list[common.VersionedDownloadableData],
+                         resourcepacksfolder:Path,
+                         loader:str,
+                         mcversion:str) -> None:
     for resourcepackdata in resourcepackdatas:
         packid:str = resourcepackdata["id"]
         logger.info(f"Пытаюсь скачать ресурспак {packid}")
@@ -287,8 +316,8 @@ def installResourcepacks(progressoutput:dict, resourcepackdatas:list[dict], reso
                            f"Не найдена стратегия установки ресурспака из источника {packsource}")
         progressoutput["current"] += 1
         
-def getNecessaryModFiles(progressoutput:dict, targetmods:list[dict], modsfolder:Path, candeleteunnecessary:bool) -> list[dict]:
-    necessarymods:list[dict] = deepcopy(targetmods)
+def getNecessaryModFiles(progressoutput:dict, targetmods:list[common.PredicatedDownloadableData], modsfolder:Path, candeleteunnecessary:bool) -> list[dict]:
+    necessarymods:list[dict] = deepcopy(targetmods) #type:ignore
     for existingmodfilepath in modsfolder.iterdir():
         if existingmodfilepath.is_file():
             if existingmodfilepath.name.split(".")[-1] == "jar":
@@ -312,7 +341,11 @@ def getNecessaryModFiles(progressoutput:dict, targetmods:list[dict], modsfolder:
                 progressoutput["current"] += 1
     return necessarymods
                 
-def installModFiles(progressoutput:dict, moddatas:list[dict], modsfolder:Path, loader:str, mcversion:str):
+def installModFiles(progressoutput:dict,
+                    moddatas:list[dict],
+                    modsfolder:Path,
+                    loader:str,
+                    mcversion:str):
     for moddata in moddatas:
         modid = moddata["id"]
         sourceid = moddata["sourceid"]
@@ -340,6 +373,8 @@ def main():
     print(f"Клиент VModPacker {common.CLIENT_VERSION}")
     
     acceptableversiondata = checkAcceptableVersion()
+    if acceptableversiondata is None:
+        return
     print(f"Новейшая версия: {acceptableversiondata["newestversion"]}")
     if acceptableversiondata["result"]:
         print(f"{Fore.GREEN}Обновление не требуется{Fore.RESET}")
@@ -354,17 +389,22 @@ def main():
 
     print("\n", end="", flush=True)
     modpacks = getModpackList()
+    if modpacks is None:
+        return
 
     targetmodpackname = pickModpackName(modpacks)
 
     print("\n", end="", flush=True)
     modpackdata = getModpackData(targetmodpackname)
+    if modpackdata is None:
+        return
     
-    loader = modpackdata["loader"]
-    mcversion = modpackdata["version"]
-    targetmods = modpackdata["mods"]
-    targetresourcepacks = modpackdata["resourcepacks"]
-    targetdatapacks = modpackdata["datapacks"]
+    loader:str = modpackdata["loader"]
+    mcversion:str = modpackdata["mcversion"]
+    targetmods:list[common.PredicatedDownloadableData] = modpackdata["mods"]
+    targetresourcepacks:list[common.VersionedDownloadableData] = modpackdata["resourcepacks"]
+    targetdatapacks:list[common.VersionedDownloadableData] = modpackdata["datapacks"]
+    targetkubejs:None|common.VersionedDownloadableData = modpackdata["kubejs"]
     modcount = len(targetmods)
     print(f"Получены данные о модпаке {targetmodpackname} для {loader} {mcversion} с {modcount} модами")
 
@@ -372,13 +412,25 @@ def main():
     targetinstance = pickInstance(instancespath)
     modsfolder = targetinstance / "mods"
     resourcepacksfolder = targetinstance / "resourcepacks"
+    savesfolder = targetinstance / "saves"
     optionspath = targetinstance / "options.txt"
+    vmodpackerinfopath = targetinstance / "vmodpacker.info.json"
+
+    try:
+        with open(vmodpackerinfopath, "r", encoding=common.FILE_ENCODING) as f:
+            vmodpackerinfo:VModPackerInfoData = json.load(f)
+    except FileNotFoundError, json.JSONDecodeError:
+        vmodpackerinfo:VModPackerInfoData = {
+            "kubejs": None,
+            "resourcepacks": [],
+            "datapacks": []
+        }
     
     print("\n", end="", flush=True)
     logger.info(f"Проверка существующих ресурспаков")
     with ThreadPoolExecutor(max_workers=1) as executor:
         progressoutput = {"current":0}
-        future = executor.submit(getNecessaryResourcepacks, progressoutput, targetresourcepacks, resourcepacksfolder, True)
+        future = executor.submit(getNecessaryResourcepacks, progressoutput, vmodpackerinfo, targetresourcepacks, resourcepacksfolder, True)
         while not future.done():
             progress = int(100 * progressoutput["current"] / len(targetresourcepacks))
             client.textanims.displaySpinnerProgressBar(progress, suffix=" Проверяю существующие ресурспаки...")
@@ -399,6 +451,9 @@ def main():
                 client.textanims.spinnerSleep()
             client.textanims.displayFinishedSpinnerProgressBar(suffix=f" Устанавливаю {totalnecessaryresourcepacks} отсутсвующих ресурспаков")
         client.optionsmodifier.insertResourcepacks(optionspath, necessaryresourcepacks)
+
+    with open(vmodpackerinfopath, "w", encoding=common.FILE_ENCODING) as f:
+        json.dump(vmodpackerinfo, f, indent=common.JSON_INDENT)
     
     print("\n", end="", flush=True)
     logger.info(f"Проверка существующих модов")

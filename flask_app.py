@@ -7,13 +7,15 @@ import common
 app = Flask(__name__)
 
 REPO_LINK = "https://github.com/smvng/vmodpacker"
+if app.static_folder is None:
+    quit(64)
 STATIC_PATH = Path(app.static_folder)
 MODPACKS_PATH = STATIC_PATH / "modpacks"
 VERSIONS_PATH = STATIC_PATH / "versions"
 
 @app.route(f"{common.VERSION_ACCEPTABLE_ROUTE}<version>")
 def getversionacceptable(version:str):
-    acceptable = version == common.CLIENT_VERSION
+    acceptable = version == common.CLIENT_VERSION # TODO:add version parsing
     return jsonify({
         "result": acceptable,
         "newestversion": common.CLIENT_VERSION
@@ -48,7 +50,7 @@ def getmodpackdata(modpackname:str):
     modpackpath = MODPACKS_PATH / modpackname
     if not modpackpath.is_file():
         return jsonify({"message": "Модпак не найден"}), 404
-    with open(modpackpath, "r") as f:
+    with open(modpackpath, "r", encoding=common.FILE_ENCODING) as f:
         raw = f.read()
         data = json.loads(raw)
         return jsonify(data), 200

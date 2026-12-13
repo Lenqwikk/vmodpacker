@@ -1,16 +1,20 @@
+# !! using this is completely optional, but it makes your life a whole lot easier
+# you can look at modpack format in common.py
 TARGET_NAME = "syncorigin" # insert your instance name here
+# records all of the mods in the instance and bundles all resourcepacks and datapacks into one resourcepack/datapack for easier storage (you dont have to use this, just remember to replace the packs in the modpack file)
+# pack's version is just compared to the old version to see if the pack should be replaced, update it only when necessary!
 
 import client.vmodpacker
 import json
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
-from time import time
+import common
 
 RESOURCEPACK_PACKFORMATS = {
     "1.21.1": 34
 }
 DATAPACK_PACKFORMATS = {
-    
+    "1.21.1": 48
 }
 
 VMODPACKER_MODIDS = [
@@ -68,9 +72,9 @@ def main():
                     print(modid, modversion)
                     mods.append({
                         "id": modid,
-                        "version_predicate": modversion,
                         "source": source,
-                        "sourceid": sourceid
+                        "sourceid": sourceid,
+                        "version_predicate": ""
                     })
 
     # for savepath in TARGET_SAVES.iterdir():
@@ -107,14 +111,16 @@ def main():
     resourcepackcount = 0
     if hasanyresourcepacks:
         with ZipFile(OUT_REPACKED_PACKS / REPACKED_PACK_NAME, "w", ZIP_DEFLATED) as zf:
-            containedpacks = []
+            containedpackstext = "Contained Packs:"
             for existingresourcepackpath in TARGET_RESOURCEPACKS.iterdir():
                 if existingresourcepackpath.is_file():
                     if existingresourcepackpath.name.split(".")[-1] == "zip":
                         print(f"packaging ziplike resourcepack {existingresourcepackpath.name}") # TODO
+                        containedpackstext = f"{containedpackstext}\n{existingresourcepackpath.name}"
                         resourcepackcount += 1
                 elif existingresourcepackpath.is_dir():
                     print(f"packaging folderlike resourcepack {existingresourcepackpath.name}")
+                    containedpackstext = f"{containedpackstext}\n{existingresourcepackpath.name}"
                     resourcepackcount += 1
                     assetspath = existingresourcepackpath / "assets"
                     for content in assetspath.rglob("*"):
@@ -124,28 +130,30 @@ def main():
                 "pack_format": RESOURCEPACK_PACKFORMATS[MCVERSION],
                 "description": f"VModPacker Репак с {resourcepackcount} ресурспаками"
             }, ensure_ascii=False))
-            zf.writestr("contained resourcepacks.txt", "Contained Packs:") # TODO
+            zf.writestr("contained resourcepacks.txt", containedpackstext) # TODO
             
     if resourcepackcount > 0:
         finalresourcepacks = [
             {
                 "id": REPACKED_PACK_NAME,
+                "sourceid": REPACKED_PACK_NAME,
                 "source": "vmodpacker",
-                "build_time": int(time())
+                "version": 0
             }
         ]
     else:
         finalresourcepacks = []
     finaldatapacks = []
             
-    with open(OUT_FILE, "w") as f:
+    with open(OUT_FILE, "w", encoding=common.FILE_ENCODING) as f:
         json.dump({
             "loader": LOADER,
-            "version": MCVERSION,
+            "mcversion": MCVERSION,
+            "kubejs": None,
             "resourcepacks": finalresourcepacks,
             "datapacks": finaldatapacks,
             "mods": mods
-        }, f, indent=4)
+        }, f, indent=common.JSON_INDENT)
 
 if __name__ == "__main__":
     main()
