@@ -14,6 +14,9 @@ import sys
 from enum import IntEnum, auto
 from typing import TypedDict
 
+import os
+import string
+
 import common
 import client.textanims
 import client.optionsmodifier
@@ -59,13 +62,104 @@ def quitAndLog(exitcode:int, exc_info:logging._ExcInfoType, message:str):
     input()
     quit(exitcode)
 
-try:
-    instancespath = Path(environ["APPDATA"]) / ".lexplosion" / "instances"
-except Exception as e:
-    if __name__ == "__main__":
-        quitAndLog(QuitCodes.INSTANCESPATH_LOCATE, e,
-                   "Не удалось найти папку с инстанциями (%APPDATA%/.lexplosion/instances)")
-        
+def find_lexplosion_instances() -> Path | None:
+    folder_names = (".lexplosion", "lexplosion")
+    found_candidates: list[Path] = []
+
+    def add_if_valid(path: Path):
+        if path.is_dir() and path not in found_candidates:
+            found_candidates.append(path)
+
+    def check_base_dir(base_dir: Path):
+        for root in (base_dir, base_dir.parent):
+            add_if_valid(root / "instances")
+            for name in folder_names:
+                add_if_valid(root / name / "instances")
+
+    try:
+        cmd = (
+            'powershell -NoProfile -Command "Get-Process | Where-Object '
+            "{$_.ProcessName -like '*lexplosion*'} | Select-Object -ExpandProperty Path\""
+        )
+        out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            exe_path = line.strip()
+            if exe_path and os.path.exists(exe_path):
+                check_base_dir(Path(exe_path).parent)
+    except Exception:
+        pass
+
+    user_home = Path(os.path.expanduser("~"))
+    drives = [f"{letter}:\\" for letter in string.ascii_uppercase if os.path.exists(f"{letter}:\\")]
+    ordered_drives = [d for d in drives if not d.startswith("C:")] + [d for d in drives if d.startswith("C:")]
+
+    fast_roots = [
+        user_home / "Downloads",
+        user_home / "Desktop",
+        user_home / "OneDrive" / "Desktop",
+        os.getenv("APPDATA"),
+        os.getenv("LOCALAPPDATA"),
+        str(user_home),
+        *ordered_drives,
+    ]
+
+    for base in fast_roots:
+        if base:
+            p_base = Path(base)
+            for name in folder_names:
+                add_if_valid(p_base / name / "instances")
+
+
+    for drive in ordered_drives:
+        try:
+            for entry in os.scandir(drive):
+                if entry.is_dir():
+                    for name in folder_names:
+                        add_if_valid(Path(entry.path) / name / "instances")
+        except OSError:
+            continue
+
+    if not found_candidates:
+        return None
+
+    if len(found_candidates) == 1:
+        return found_candidates[0]
+
+    def launcher_last_used(instances_dir: Path) -> float:
+        launcher_root = instances_dir.parent
+        times = [instances_dir.stat().st_mtime, launcher_root.stat().st_mtime]
+        for marker in ("instancesList.json", "instancesGroups.json", "temp", "versions"):
+            target = launcher_root / marker
+            if target.exists():
+                try:
+                    times.append(target.stat().st_mtime)
+                except OSError:
+                    pass
+        for sub in instances_dir.iterdir():
+            try:
+                times.append(sub.stat().st_mtime)
+            except OSError:
+                pass
+        return max(times)
+
+    found_candidates.sort(key=launcher_last_used, reverse=True)
+
+
+    if launcher_last_used(found_candidates[0]) - launcher_last_used(found_candidates[1]) > 60:
+        return found_candidates[0]
+
+
+    print("Найдено несколько папок лаунчера Lexplosion:")
+    for i, path in enumerate(found_candidates):
+        print(f"{i} : {path}")
+    choice = input("Выберите номер нужной папки (Enter — выбрать 0): ").strip()
+    return found_candidates[int(choice)] if choice.isdigit() and int(choice) < len(found_candidates) else found_candidates[0]
+
+
+
+
+
+
 def requestAcceptableVersion() -> dict|None:
     try:
         response = requests.get(f"{APP_URL}{common.VERSION_ACCEPTABLE_ROUTE}{common.CLIENT_VERSION}")
@@ -363,24 +457,39 @@ def installModFiles(progressoutput:dict,
         progressoutput["current"] += 1
             
 def main():
-        
     just_fix_windows_console()
-    
+
     if DEBUG_MODE:
         logger.info("ДЕБАГ МОД")
-        print(f"{Fore.RED}Дебаг мод включен, работаю с локальным сервером ({APP_URL}){Fore.RESET}")
-    
+        print(
+            f"{Fore.RED}Дебаг мод включен, работаю с локальным сервером"
+            f" ({APP_URL}){Fore.RESET}"
+        )
+
     print(f"Клиент VModPacker {common.CLIENT_VERSION}")
-    
+    print("Ищу папку .lexplosion\\instances...")
+
+    instancespath = find_lexplosion_instances()
+    if instancespath is None:
+        quitAndLog(
+            QuitCodes.INSTANCESPATH_LOCATE,
+            None,
+            "Не удалось найти папку с инстанциями (.lexplosion/instances)",
+        )
+    print(f"Папка найдена: {instancespath}")
+
     acceptableversiondata = checkAcceptableVersion()
     if acceptableversiondata is None:
         return
-    print(f"Новейшая версия: {acceptableversiondata["newestversion"]}")
+    print(f"Новейшая версия: {acceptableversiondata['newestversion']}")
     if acceptableversiondata["result"]:
         print(f"{Fore.GREEN}Обновление не требуется{Fore.RESET}")
     else:
         logger.info("Требуется обновить")
-        print(f"{Fore.RED}Необходимо обновить VModPacker, открыть сайт с новыми версиями?{Fore.RESET}")
+        print(
+            f"{Fore.RED}Необходимо обновить VModPacker, открыть сайт с новыми"
+            f" версиями?{Fore.RESET}"
+        )
         shouldupdate = input("(да/нет)> ")
         if shouldupdate.lower() == "да":
             logger.info("Пытаюсь обновить")
@@ -398,15 +507,22 @@ def main():
     modpackdata = getModpackData(targetmodpackname)
     if modpackdata is None:
         return
-    
-    loader:str = modpackdata["loader"]
-    mcversion:str = modpackdata["mcversion"]
-    targetmods:list[common.PredicatedDownloadableData] = modpackdata["mods"]
-    targetresourcepacks:list[common.VersionedDownloadableData] = modpackdata["resourcepacks"]
-    targetdatapacks:list[common.VersionedDownloadableData] = modpackdata["datapacks"]
-    targetkubejs:None|common.VersionedDownloadableData = modpackdata["kubejs"]
+
+    loader: str = modpackdata["loader"]
+    mcversion: str = modpackdata["mcversion"]
+    targetmods: list[common.PredicatedDownloadableData] = modpackdata["mods"]
+    targetresourcepacks: list[common.VersionedDownloadableData] = modpackdata[
+        "resourcepacks"
+    ]
+    targetdatapacks: list[common.VersionedDownloadableData] = modpackdata[
+        "datapacks"
+    ]
+    targetkubejs: None | common.VersionedDownloadableData = modpackdata["kubejs"]
     modcount = len(targetmods)
-    print(f"Получены данные о модпаке {targetmodpackname} для {loader} {mcversion} с {modcount} модами")
+    print(
+        f"Получены данные о модпаке {targetmodpackname} для {loader}"
+        f" {mcversion} с {modcount} модами"
+    )
 
     print("\n", end="", flush=True)
     targetinstance = pickInstance(instancespath)
@@ -418,67 +534,127 @@ def main():
 
     try:
         with open(vmodpackerinfopath, "r", encoding=common.FILE_ENCODING) as f:
-            vmodpackerinfo:VModPackerInfoData = json.load(f)
-    except FileNotFoundError, json.JSONDecodeError:
-        vmodpackerinfo:VModPackerInfoData = {
+            vmodpackerinfo: VModPackerInfoData = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        vmodpackerinfo: VModPackerInfoData = {
             "kubejs": None,
             "resourcepacks": [],
-            "datapacks": []
+            "datapacks": [],
         }
-    
+
     print("\n", end="", flush=True)
-    logger.info(f"Проверка существующих ресурспаков")
+    logger.info("Проверка существующих ресурспаков")
     with ThreadPoolExecutor(max_workers=1) as executor:
-        progressoutput = {"current":0}
-        future = executor.submit(getNecessaryResourcepacks, progressoutput, vmodpackerinfo, targetresourcepacks, resourcepacksfolder, True)
+        progressoutput = {"current": 0}
+        future = executor.submit(
+            getNecessaryResourcepacks,
+            progressoutput,
+            vmodpackerinfo,
+            targetresourcepacks,
+            resourcepacksfolder,
+            True,
+        )
         while not future.done():
-            progress = int(100 * progressoutput["current"] / len(targetresourcepacks))
-            client.textanims.displaySpinnerProgressBar(progress, suffix=" Проверяю существующие ресурспаки...")
+            progress = int(
+                100 * progressoutput["current"] / len(targetresourcepacks)
+            )
+            client.textanims.displaySpinnerProgressBar(
+                progress, suffix=" Проверяю существующие ресурспаки..."
+            )
             client.textanims.spinnerSleep()
-        client.textanims.displayFinishedSpinnerProgressBar(suffix=" Проверяю существующие ресурспаки...")
+        client.textanims.displayFinishedSpinnerProgressBar(
+            suffix=" Проверяю существующие ресурспаки..."
+        )
         necessaryresourcepacks = future.result()
-    
+
     if len(necessaryresourcepacks) == 0:
-        print(f"{Fore.GREEN}{client.textanims.SPINNER_FINISHED_CHAR} Все подходящие ресурспаки уже установлены{Fore.RESET}")
+        print(
+            f"{Fore.GREEN}{client.textanims.SPINNER_FINISHED_CHAR} Все подходящие"
+            f" ресурспаки уже установлены{Fore.RESET}"
+        )
     else:
         with ThreadPoolExecutor(max_workers=1) as executor:
-            progressoutput = {"current":0}
-            future = executor.submit(installResourcepacks, progressoutput, necessaryresourcepacks, resourcepacksfolder, loader, mcversion)
+            progressoutput = {"current": 0}
+            future = executor.submit(
+                installResourcepacks,
+                progressoutput,
+                necessaryresourcepacks,
+                resourcepacksfolder,
+                loader,
+                mcversion,
+            )
             totalnecessaryresourcepacks = len(necessaryresourcepacks)
             while not future.done():
-                progress = int(100 * progressoutput["current"] / totalnecessaryresourcepacks)
-                client.textanims.displaySpinnerProgressBar(progress, suffix=f" Устанавливаю {totalnecessaryresourcepacks} отсутсвующих ресурспаков")
+                progress = int(
+                    100 * progressoutput["current"] / totalnecessaryresourcepacks
+                )
+                client.textanims.displaySpinnerProgressBar(
+                    progress,
+                    suffix=(
+                        f" Устанавливаю {totalnecessaryresourcepacks} отсутсвующих"
+                        " ресурспаков"
+                    ),
+                )
                 client.textanims.spinnerSleep()
-            client.textanims.displayFinishedSpinnerProgressBar(suffix=f" Устанавливаю {totalnecessaryresourcepacks} отсутсвующих ресурспаков")
-        client.optionsmodifier.insertResourcepacks(optionspath, necessaryresourcepacks)
+            client.textanims.displayFinishedSpinnerProgressBar(
+                suffix=(
+                    f" Устанавливаю {totalnecessaryresourcepacks} отсутсвующих"
+                    " ресурспаков"
+                )
+            )
+        client.optionsmodifier.insertResourcepacks(
+            optionspath, necessaryresourcepacks
+        )
 
     with open(vmodpackerinfopath, "w", encoding=common.FILE_ENCODING) as f:
         json.dump(vmodpackerinfo, f, indent=common.JSON_INDENT)
-    
+
     print("\n", end="", flush=True)
-    logger.info(f"Проверка существующих модов")
+    logger.info("Проверка существующих модов")
     with ThreadPoolExecutor(max_workers=1) as executor:
-        progressoutput = {"current":0}
-        future = executor.submit(getNecessaryModFiles, progressoutput, targetmods, modsfolder, True)
+        progressoutput = {"current": 0}
+        future = executor.submit(
+            getNecessaryModFiles, progressoutput, targetmods, modsfolder, True
+        )
         while not future.done():
             progress = int(100 * progressoutput["current"] / len(targetmods))
-            client.textanims.displaySpinnerProgressBar(progress, suffix=" Проверяю существующие моды...")
+            client.textanims.displaySpinnerProgressBar(
+                progress, suffix=" Проверяю существующие моды..."
+            )
             client.textanims.spinnerSleep()
-        client.textanims.displayFinishedSpinnerProgressBar(suffix=" Проверяю существующие моды...")
+        client.textanims.displayFinishedSpinnerProgressBar(
+            suffix=" Проверяю существующие моды..."
+        )
         necessarymods = future.result()
-    
+
     if len(necessarymods) == 0:
-        print(f"{Fore.GREEN}{client.textanims.SPINNER_FINISHED_CHAR} Все подходящие моды уже установлены{Fore.RESET}")
+        print(
+            f"{Fore.GREEN}{client.textanims.SPINNER_FINISHED_CHAR} Все подходящие"
+            f" моды уже установлены{Fore.RESET}"
+        )
     else:
         with ThreadPoolExecutor(max_workers=1) as executor:
-            progressoutput = {"current":0}
-            future = executor.submit(installModFiles, progressoutput, necessarymods, modsfolder, loader, mcversion)
+            progressoutput = {"current": 0}
+            future = executor.submit(
+                installModFiles,
+                progressoutput,
+                necessarymods,
+                modsfolder,
+                loader,
+                mcversion,
+            )
             totalnecessarymods = len(necessarymods)
             while not future.done():
                 progress = int(100 * progressoutput["current"] / totalnecessarymods)
-                client.textanims.displaySpinnerProgressBar(progress, suffix=f" Устанавливаю {totalnecessarymods} отсутсвующих модов...")
+                client.textanims.displaySpinnerProgressBar(
+                    progress,
+                    suffix=f" Устанавливаю {totalnecessarymods} отсутсвующих модов...",
+                )
                 client.textanims.spinnerSleep()
-            client.textanims.displayFinishedSpinnerProgressBar(suffix=f" Устанавливаю {totalnecessarymods} отсутсвующих модов...")
+            client.textanims.displayFinishedSpinnerProgressBar(
+                suffix=f" Устанавливаю {totalnecessarymods} отсутсвующих модов..."
+            )
+
 
 if __name__ == "__main__":
     try:
